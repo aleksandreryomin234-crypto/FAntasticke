@@ -41,6 +41,13 @@ html,body{font-family:"Segoe UI",Arial,sans-serif;background:#112466;color:#fff;
   <div class="bar-wrap"><div id="loading-bar"></div></div>
   <div id="loading-text">Загрузка... 0%</div>
 </section>
+<section id="search-screen" class="screen" style="flex-direction:column;align-items:center;justify-content:center;gap:16px;background:radial-gradient(circle at top,#2864ff,#112466 65%,#091233)">
+  <div id="search-count" style="font-size:44px;font-weight:900;color:#ffd426;text-shadow:0 4px 0 #141826">1/10</div>
+  <div class="ped"><canvas id="search-hero-c" width="190" height="190"></canvas></div>
+  <div id="search-hero-name" style="font-size:24px;font-weight:900"></div>
+  <div id="search-timer" class="pill">Старт через 60с</div>
+  <button id="cancel-search-btn" class="btn b">Отмена</button>
+</section>
 <section id="menu-screen" class="screen">
   <div class="top">
     <div class="pill">Боец</div>
@@ -224,50 +231,102 @@ function start(){
   $("h-mn").textContent=save.money+" ₽";
   active=true;$("ov").classList.remove("active");show("game-screen");
 }
-const DB = "https://drrtr-a407d-default-rtdb.firebaseio.com";
+const DB = "https://" + "drrtr-a407d-default-rtdb" + ".firebaseio.com";
 const WAIT_MS = 60000;
 const MY_ID = "p-" + Math.random().toString(36).slice(2, 9);
-let qPoll = null, qTick = null, qRoom = null;
+let qPoll = null, qTick = null, qRoom = null, activeRoom = null, netTimer = null, netBusy = false;
+let clockOff = 0, isRoomHost = false;
+const sCanvas = $("search-hero-c");
+const sCtx = sCanvas ? sCanvas.getContext("2d") : null;
+
+async function syncClock() {
+  try {
+    const t0 = Date.now();
+    await fetch(DB + "/_clk/" + MY_ID + ".json", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ".sv": "timestamp" })
+    });
+    const srv = await jGet("_clk/" + MY_ID);
+    if (typeof srv === "number") clockOff = srv - (t0 + Date.now()) / 2;
+  } catch {}
+}
+const srvNow = () => Date.now() + clockOff;
 
 async function jGet(path) {
-  const r = await fetch(`${DB}/${path}.json`);
+  const r = await fetch(DB + "/" + path + ".json");
   return r.json();
 }
 async function jPut(path, data) {
-  await fetch(`${DB}/${path}.json`, {
+  await fetch(DB + "/" + path + ".json", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(data)
   });
 }
 async function jPatch(path, data) {
-  await fetch(`${DB}/${path}.json`, {
+  await fetch(DB + "/" + path + ".json", {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(data)
   });
 }
 
+function drawSearchHero(ts) {
+  if (!sCtx) return;
+  const h = H_BY(save.selected), t = ts * 0.001;
+  sCtx.clearRect(0, 0, 190, 190);
+  drawModel(sCtx, 95, 95, Math.sin(t * 1.4) * 0.45 - 0.35, t * 4.5, h.id, h.color, false, 2.55);
+}
+
 function stopSearch() {
   clearInterval(qPoll);
   clearInterval(qTick);
-  qPoll = qTick = qRoom = null;
+  qPoll = qTick = null;
   $("play-btn").textContent = "Играть";
 }
 
-function launchMatch(playersMap) {
-  const list = Object.values(playersMap || {}).sort((a, b) => a.joinedAt - b.joinedAt).slice(0, 10);
+function stopNetSync() {
+  clearInterval(netTimer);
+  netTimer = null;
+  activeRoom = null;
+}
+
+function myFighter() {
+  return fs.find(f => f.id === MY_ID) || fs[0];
+}
+
+function launchMatch(playersMap, roomId) {
+  const seen = new Set();
+  const list = Object.values(playersMap || {})
+    .filter(p => p && p.id && !seen.has(p.id) && seen.add(p.id))
+    .sort((a, b) => a.joinedAt - b.joinedAt)
+    .slice(0, 10);
+
   stopSearch();
+  stopNetSync();
+  activeRoom = roomId || null;
+  isRoomHost = list.length > 0 && list[0].id === MY_ID;
+
   bs = []; bms = []; beams = []; tots = []; rgs = []; mk = 0;
   abQ = false; ulQ = false; ms.down = false;
-  fs = list.map((p, i) =>
-    mkF(p.id, p.id === MY_ID ? "Вы" : "Игрок-" + (i + 1), p.hid, false, SP[i])
-  );
-  for (let i = list.length; i < 10; i++) {
+
+  fs = list.map((p, i) => {
+    const f = mkF(p.id, p.id === MY_ID ? "Вы" : "Игрок-" + (i + 1), p.hid, false, SP[i]);
+    f.remote = p.id !== MY_ID;
+    return f;
+  });
+
+  const botsNeed = Math.max(0, 10 - fs.length);
+  for (let i = 0; i < botsNeed; i++) {
+    const slot = list.length + i;
     const hid = HEROES[Math.floor(Math.random() * HEROES.length)].id;
-    fs.push(mkF("b" + i, "Бот-" + BN[i - list.length], hid, true, SP[i]));
+    const bf = mkF("b" + i, "Бот-" + BN[i], hid, true, SP[slot]);
+    bf.remote = !isRoomHost;
+    fs.push(bf);
   }
-  const me = fs.find(f => f.id === MY_ID) || fs[0];
+
+  const me = myFighter();
   $("h-hp").textContent = "HP: " + Math.round(me.hp);
   $("h-al").textContent = "Живых: " + fs.length;
   $("h-ab").textContent = me.ab + ": Готова (Space)";
@@ -276,54 +335,135 @@ function launchMatch(playersMap) {
   active = true;
   $("ov").classList.remove("active");
   show("game-screen");
+
+  if (activeRoom) {
+    netTimer = setInterval(syncRoomState, 120);
+  }
+}
+
+async function syncRoomState() {
+  if (!active || !activeRoom || netBusy) return;
+  netBusy = true;
+  try {
+    const me = myFighter();
+    if (me) {
+      await jPut("rooms/" + activeRoom + "/live/" + MY_ID, {
+        x: Math.round(me.x),
+        y: Math.round(me.y),
+        ang: +me.ang.toFixed(2),
+        hp: Math.round(me.hp),
+        alive: me.alive,
+        sh: me.sh > 0
+      });
+    }
+    if (isRoomHost) {
+      const botPack = {};
+      for (const f of fs) {
+        if (f.bot) {
+          botPack[f.id] = {
+            x: Math.round(f.x),
+            y: Math.round(f.y),
+            ang: +f.ang.toFixed(2),
+            hp: Math.round(f.hp),
+            alive: f.alive,
+            sh: f.sh > 0
+          };
+        }
+      }
+      await jPut("rooms/" + activeRoom + "/bots", botPack);
+    }
+    const [liveMap, botsMap] = await Promise.all([
+      jGet("rooms/" + activeRoom + "/live"),
+      isRoomHost ? null : jGet("rooms/" + activeRoom + "/bots")
+    ]);
+    if (liveMap) {
+      for (const f of fs) {
+        if (f.remote && !f.bot && liveMap[f.id]) {
+          const s = liveMap[f.id];
+          f.vx = (s.x - f.x) * 8;
+          f.vy = (s.y - f.y) * 8;
+          f.x = s.x; f.y = s.y; f.ang = s.ang; f.hp = s.hp; f.alive = s.alive; f.sh = s.sh ? 1 : 0;
+        }
+      }
+    }
+    if (botsMap && !isRoomHost) {
+      for (const f of fs) {
+        if (f.bot && botsMap[f.id]) {
+          const s = botsMap[f.id];
+          f.x = s.x; f.y = s.y; f.ang = s.ang; f.hp = s.hp; f.alive = s.alive; f.sh = s.sh ? 1 : 0;
+        }
+      }
+    }
+  } catch {}
+  netBusy = false;
+}
+
+async function cancelSearch() {
+  if (qRoom) {
+    try { await fetch(DB + "/rooms/" + qRoom + "/players/" + MY_ID + ".json", { method: "DELETE" }); } catch {}
+  }
+  stopSearch();
+  qRoom = null;
+  show("menu-screen");
 }
 
 async function findOnlineMatch() {
-  if (qPoll) {
-    if (qRoom) await fetch(`${DB}/rooms/${qRoom}/players/${MY_ID}.json`, { method: "DELETE" });
-    stopSearch();
-    return;
-  }
-  $("play-btn").textContent = "Поиск...";
+  stopSearch();
+  stopNetSync();
+  $("ov").classList.remove("active");
+  $("search-hero-name").textContent = H_BY(save.selected).name;
+  $("search-count").textContent = "1/10";
+  $("search-timer").textContent = "Подключение...";
+  show("search-screen");
+
   try {
+    await syncClock();
+    const now = srvNow();
     let cur = await jGet("queue");
-    const now = Date.now();
     if (!cur || cur.started || now >= cur.endsAt) {
-      qRoom = "r-" + now;
+      qRoom = "r-" + Math.round(now);
       cur = { roomId: qRoom, endsAt: now + WAIT_MS, started: false };
       await jPut("queue", cur);
     } else {
       qRoom = cur.roomId;
     }
+    const roomId = qRoom;
     const endsAt = cur.endsAt;
-    await jPut(`rooms/${qRoom}/players/${MY_ID}`, {
+    await jPut("rooms/" + roomId + "/players/" + MY_ID, {
       id: MY_ID,
       hid: save.selected,
       joinedAt: now
     });
 
     qTick = setInterval(() => {
-      const left = Math.max(0, Math.ceil((endsAt - Date.now()) / 1000));
-      $("play-btn").textContent = `Поиск • ${left}с`;
-    }, 250);
+      const left = Math.max(0, Math.ceil((endsAt - srvNow()) / 1000));
+      $("search-timer").textContent = "Старт через " + left + "с";
+    }, 200);
 
     qPoll = setInterval(async () => {
-      const players = (await jGet(`rooms/${qRoom}/players`)) || {};
-      const count = Object.keys(players).length;
-      if (count >= 10 || Date.now() >= endsAt) {
-        await jPatch("queue", { started: true });
-        launchMatch(players);
+      const [players, qState] = await Promise.all([
+        jGet("rooms/" + roomId + "/players"),
+        jGet("queue")
+      ]);
+      const pMap = players || {};
+      const count = Math.min(10, Object.keys(pMap).length);
+      $("search-count").textContent = count + "/10";
+      const startedHere = qState && qState.roomId === roomId && qState.started;
+      if (startedHere || count >= 10 || srvNow() >= endsAt) {
+        if (!startedHere) await jPatch("queue", { started: true });
+        launchMatch(pMap, roomId);
       }
-    }, 1000);
+    }, 800);
   } catch {
     stopSearch();
     start();
   }
 }
 
+$("cancel-search-btn").onclick = cancelSearch;
 $("play-btn").onclick = $("re-btn").onclick = findOnlineMatch;
-$("mn-btn").onclick=()=>{$("ov").classList.remove("active");show("menu-screen")};
-$("exit-btn").onclick=()=>{active=false;show("menu-screen")};
+$("mn-btn").onclick=()=>{stopNetSync();$("ov").classList.remove("active");show("menu-screen")};
+$("exit-btn").onclick=()=>{stopNetSync();active=false;show("menu-screen")};
 function dmgF(v,a,oid,ch){
   if(!v.alive||v.sh>0)return;
   v.hp-=a;
@@ -346,9 +486,9 @@ function useUlt(p,a){
 }
 function step(dt){
   for(const p of fs){
-    if(!p.alive)continue;
+      if(!p.alive||p.remote)continue;
     let dx=0,dy=0,ang=0,sh=false,ab=false,ul=false;
-    if(!p.bot){
+    if(p.id===MY_ID){
       if(keys.KeyW||keys.ArrowUp)dy--;if(keys.KeyS||keys.ArrowDown)dy++;
       if(keys.KeyA||keys.ArrowLeft)dx--;if(keys.KeyD||keys.ArrowRight)dx++;
       const l=Math.hypot(dx,dy);if(l){dx/=l;dy/=l}
@@ -391,11 +531,11 @@ function step(dt){
   for(let i=beams.length-1;i>=0;i--)if((beams[i].l-=dt)<=0)beams.splice(i,1);
   for(let i=rgs.length-1;i>=0;i--)if((rgs[i].l-=dt)<=0)rgs.splice(i,1);
   for(let i=tots.length-1;i>=0;i--){const t=tots[i];t.l-=dt;if((t.tt-=dt)<=0){t.tt=.85;fs.forEach(p=>{if(p.alive&&Math.hypot(p.x-t.x,p.y-t.y)<=t.r){if(p.id===t.oid)p.hp=Math.min(p.mhp,p.hp+t.h);else dmgF(p,t.d,t.oid,false)}})}if(t.l<=0)tots.splice(i,1)}
-  const me=fs[0],al=fs.filter(f=>f.alive);
+   const me=myFighter(),al=fs.filter(f=>f.alive);
   $("h-hp").textContent="HP: "+Math.max(0,Math.round(me.hp));
   $("h-al").textContent="Живых: "+al.length;
   $("h-ab").textContent=me.at<=0?me.ab+": Готова (Space)":me.ab+": "+me.at.toFixed(1)+"с";
-  $("h-ul").textContent=me.ult>=100?"Ульта: ГОТОВА! (E)":"Ульта: "+Math.floor(me.ult)+"% (E)";
+ $("h-ul").textContent=me.ult>=100?"Ульта: ГОТОВА! (E)":"Ульта: "+Math.floor(me.ult)+"% (E)";
   if(!me.alive||al.length<=1){
     active=false;const won=me.alive&&al.length===1;
     if(won){save.wins++;save.money+=6;persist()}
@@ -405,7 +545,7 @@ function step(dt){
   }
 }
 function draw(){
-  const me=fs[0];if(me){cam.x=clamp(me.x-VW/2,0,Math.max(0,W-VW));cam.y=clamp(me.y-VH/2,0,Math.max(0,H-VH))}
+   const me=myFighter();if(me){cam.x=clamp(me.x-VW/2,0,Math.max(0,W-VW));cam.y=clamp(me.y-VH/2,0,Math.max(0,H-VH))}
   ctx.fillStyle="#26532d";ctx.fillRect(0,0,VW,VH);
   ctx.save();ctx.translate(-cam.x,-cam.y);
   ctx.fillStyle="#3a7d44";ctx.fillRect(0,0,W,H);
@@ -432,7 +572,8 @@ function draw(){
 let prev=performance.now();
 (function loop(ts){
   const dt=Math.min(.05,(ts-prev)/1000);prev=ts;
-  if($("menu-screen").classList.contains("active"))drawHero(ts);
+   if($("menu-screen").classList.contains("active"))drawHero(ts);
+  if($("search-screen").classList.contains("active"))drawSearchHero(ts);
   if(active){step(dt);draw()}
   requestAnimationFrame(loop);
 })(prev);
