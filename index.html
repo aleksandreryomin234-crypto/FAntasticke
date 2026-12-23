@@ -731,11 +731,11 @@ function launchMatch(playersMap, roomId) {
   });
 
   const freeSlots = [0,1,2,3,4,5,6,7,8,9].filter(s => !used.has(s));
-  for (let i = 0; i < freeSlots.length; i++) {
+    for (let i = 0; i < freeSlots.length; i++) {
     const slot = freeSlots[i], tm = duo ? Math.floor(slot / 2) : (list.length + i);
     const hid = HEROES[Math.floor(Math.random() * HEROES.length)].id;
     const bf = mkF("b" + i, "Бот-" + BN[i], hid, true, pts[slot], tm);
-    bf.remote = !isRoomHost;
+    bf.remote = false;
     fs.push(bf);
   }
 
@@ -859,12 +859,19 @@ async function joinPartyRoom(roomId) {
   const endsAt = (qState && qState.endsAt) || (now + 10000);
   if (qState) setMap(qState.mapId === 1 ? 1 : 0);
   await jPut("rooms/" + roomId + "/players/" + MY_ID, { id: MY_ID, nick: save.nick, partyId: partyId || null, hid: save.selected, joinedAt: now });
+  qTick = setInterval(() => {
+    const left = Math.max(0, Math.ceil((endsAt - srvNow()) / 1000));
+    $("search-timer").textContent = "Старт через " + left + "с";
+  }, 200);
   qPoll = setInterval(async () => {
     const [players, qs] = await Promise.all([jGet("rooms/" + roomId + "/players"), jGet("queue_duo")]);
     const pMap = players || {}, count = Math.min(10, Object.keys(pMap).length);
     $("search-count").textContent = count + "/10";
-    if ((qs && qs.roomId === roomId && qs.started) || count >= 10 || srvNow() >= endsAt) launchMatch(pMap, roomId);
-  }, 800);
+    if ((qs && qs.roomId === roomId && qs.started) || count >= 10 || srvNow() >= endsAt) {
+      if (!qs || !qs.started) await jPatch("queue_duo", { started: true });
+      launchMatch(pMap, roomId);
+    }
+  }, 500);
 }
 
 async function findOnlineMatch() {
