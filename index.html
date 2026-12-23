@@ -111,14 +111,22 @@ html,body{font-family:"Segoe UI",Arial,sans-serif;background:#112466;color:#fff;
         <div>Убийство бота: +3 ₽</div><div>Победа: +6 ₽</div><div>Ульта от попаданий: E / Q</div>
       </div>
     </div>
-    <div class="hero">
-      <div class="ped"><canvas id="hero-c" width="190" height="190"></canvas></div>
+       <div class="hero">
+      <div style="display:flex;align-items:center;justify-content:center;gap:22px">
+        <div style="display:flex;flex-direction:column;align-items:center;gap:6px">
+          <div class="ped"><canvas id="hero-c" width="190" height="190"></canvas></div>
+          <div id="my-lobby-nick" style="font-size:15px;font-weight:900;color:#67ff84">Боец</div>
+        </div>
+        <div id="mate-slot" style="display:none;flex-direction:column;align-items:center;gap:6px">
+          <div class="ped" style="border-color:#38bdf8"><canvas id="mate-c" width="190" height="190"></canvas></div>
+          <div style="display:flex;align-items:center;gap:6px">
+            <span id="mate-lobby-nick" style="font-size:15px;font-weight:900;color:#7dd3fc">Друг</span>
+            <button id="party-leave" class="btn" style="padding:2px 7px;font-size:11px;background:#ef4444;color:#fff" title="Выйти из лобби">✕</button>
+          </div>
+        </div>
+      </div>
       <div id="sel-name" style="font-size:26px;font-weight:900"></div>
       <div id="sel-desc" style="font-size:13px;text-align:center;max-width:340px;color:#dbeafe"></div>
-      <div id="party-pill" class="pill" style="display:none;color:#67ff84;font-size:13px;gap:10px">
-        <span id="party-txt">В лобби с другом</span>
-        <button id="party-leave" class="btn" style="padding:3px 8px;font-size:11px;background:#ef4444;color:#fff">Выйти</button>
-      </div>
     </div>
     <div class="pill" style="flex-direction:column;align-items:flex-start;font-size:13px;gap:6px">
       <b style="color:#ffd426;font-size:15px">Карта: случайная</b>
@@ -307,16 +315,23 @@ else if(id==="volt"){
   c.restore();
 }
 const hCtx=$("hero-c").getContext("2d");
+const mCtx=$("mate-c").getContext("2d");
 function drawHero(ts){
   const h=H_BY(save.selected),t=ts*.001;
   hCtx.clearRect(0,0,190,190);
   drawModel(hCtx,95,95,Math.sin(t*1.4)*.45-.35,t*4.5,h.id,h.color,false,2.55);
+  if(partyMate&&$("mate-slot").style.display!=="none"){
+    const mh=H_BY(partyMate.hid||"striker");
+    mCtx.clearRect(0,0,190,190);
+    drawModel(mCtx,95,95,Math.sin(t*1.4+1)*.45-.35,t*4.5,mh.id,mh.color,false,2.55);
+  }
 }
 function syncUI(){
   $("money").textContent=$("money-b").textContent=save.money;
   $("h-mn").textContent=save.money+" ₽";
   $("wins").textContent=save.wins;$("kills").textContent=save.kills;
     if($("top-nick"))$("top-nick").textContent=save.nick;
+  if($("my-lobby-nick"))$("my-lobby-nick").textContent=save.nick;
   $("prof-id").textContent=save.pid;
   const h=H_BY(save.selected);
   $("sel-name").textContent=h.name;$("sel-desc").textContent=h.desc;
@@ -326,14 +341,18 @@ let gameMode="solo",partyMate=null,partyId=null,pendingInv=null;
 function regUser(){
   if(typeof jPut==="function")jPatch("users/"+myCode(),{id:save.pid,nick:save.nick,ts:Date.now()}).catch(function(){});
 }
+function regUser(){
+  if(typeof jPut==="function")jPatch("users/"+myCode(),{id:save.pid,nick:save.nick,hid:save.selected,ts:Date.now()}).catch(function(){});
+}
 function updateModeUI(){
   $("mode-btn").textContent=gameMode==="duo"?"Режим: Дуо (5×2)":"Режим: Соло (10)";
   $("mode-desc").textContent=gameMode==="duo"?"5 команд по 2 бойца (напарник без урона)":"Каждый сам за себя (10 бойцов)";
+  $("my-lobby-nick").textContent=save.nick;
   if(partyMate){
-    $("party-pill").style.display="flex";
-    $("party-txt").textContent="Напарник: "+partyMate.nick+" ("+partyMate.id+")";
+    $("mate-slot").style.display="flex";
+    $("mate-lobby-nick").textContent=partyMate.nick;
   }else{
-    $("party-pill").style.display="none";
+    $("mate-slot").style.display="none";
   }
 }
 $("mode-btn").onclick=function(){
@@ -413,14 +432,27 @@ setInterval(async function(){
         pendingInv=inv;$("inv-text").textContent=inv.fromNick+" ("+inv.fromId+") приглашает тебя в Дуо!";
         $("inv-ov").classList.add("active");
       }
-      const myPt=await jGet("parties/pt-"+myCode()+"-"+(save.friends[0]?save.friends[0].id.replace("ID-",""):"0000"));
-      if(myPt&&myPt.accepted&&!myPt.roomId){partyId="pt-"+myCode()+"-"+myPt.guest;partyMate={id:"ID-"+myPt.guest,nick:myPt.guestNick};updateModeUI()}
+            for(let i=0;i<save.friends.length;i++){
+        const fc=save.friends[i].id.replace("ID-","");
+        const myPt=await jGet("parties/pt-"+myCode()+"-"+fc);
+        if(myPt&&myPt.accepted&&!myPt.roomId){
+          const gu=await jGet("users/"+myPt.guest);
+          partyId="pt-"+myCode()+"-"+myPt.guest;
+          partyMate={id:"ID-"+myPt.guest,nick:(gu&&gu.nick)||myPt.guestNick,hid:(gu&&gu.hid)||"striker"};
+          updateModeUI();break;
+        }
+      }
     }else if(partyId){
       const pt=await jGet("parties/"+partyId);
       if(!pt){partyMate=null;partyId=null;updateModeUI()}
-      else if(pt.roomId&&pt.host!==myCode()&&!qPoll){
-        await jPatch("parties/"+partyId,{roomId:null});
-        joinPartyRoom(pt.roomId);
+      else{
+        const mateCode=pt.host===myCode()?pt.guest:pt.host;
+        const mu=await jGet("users/"+mateCode);
+        if(mu){partyMate.nick=mu.nick||partyMate.nick;partyMate.hid=mu.hid||partyMate.hid;updateModeUI()}
+        if(pt.roomId&&pt.host!==myCode()&&!qPoll){
+          await jPatch("parties/"+partyId,{roomId:null});
+          joinPartyRoom(pt.roomId);
+        }
       }
     }
   }catch(e){}
